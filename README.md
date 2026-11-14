@@ -79,10 +79,17 @@ Native trait-мод для [Horizon](https://github.com/normikq/horizon) (вет
 horizon-video/
 ├── horizon-mixin.toml      # Манифест нативного мода Horizon
 ├── native-libraries.toml   # Декларация сторонней библиотеки (libmpv) и её SHA-256
+├── MENU_PLAN.md            # План реализации 3D-меню управления плеером и экранами
 ├── api/
 │   ├── Cargo.toml          # Зависимости mod-video-screen (horizon-client, serde)
 │   └── src/
-│       └── lib.rs          # Реализация Trait Mod (Hooks), команды /video и визуальный редактор
+│       ├── lib.rs          # State, VideoScreen, Hooks и точка входа hooks()
+│       ├── types.rs        # Константы, модели экранов, геометрии и режимов звука
+│       ├── storage.rs      # Загрузка и сохранение video_screens.json
+│       ├── audio.rs        # Маршрутизация 5.1/7.1/3D/direct звука в микшер игры
+│       ├── editor.rs       # 3D-привязка к стенам, raycast прицела и чат-редактор
+│       ├── commands.rs     # Регистрация и обработка команд /video
+│       └── render.rs       # Отрисовка видео, 3D-сетки редактора и освещения
 └── README.md
 ```
 

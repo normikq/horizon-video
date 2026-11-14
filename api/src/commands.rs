@@ -1,10 +1,10 @@
-use crate::VideoScreen;
-use crate::audio;
+use crate::{State, VideoScreen};
+use crate::audio::{self, voices};
 use crate::editor;
 use crate::storage;
 use crate::types::{
-    AspectRatio, AudioMode, DEFAULT_DIAGONAL, DEFAULT_DISTANCE, EditState, SavedScreen, Screen,
-    SpeakerLayout,
+    AspectRatio, AudioMode, DEFAULT_DIAGONAL, DEFAULT_DISTANCE, EditState, MOD_ID, SavedScreen,
+    Screen,
 };
 use horizon_client::mod_api::{ClickEvent, CommandEvent, CommandsEvent, Flow, Host, Style, Text};
 
@@ -28,8 +28,25 @@ pub(crate) fn handle_command(
     let argument = argument.trim().trim_matches('"');
     let mut state = video.state();
     storage::ensure_screens(&*host, &mut state);
+    let done = run(video, host, &mut state, verb, argument);
+    report(host, &state, verb, &done);
+    Flow::Cancel
+}
 
+/// Runs `/video <verb> <argument>` on the state: the commands and the 3D
+/// menu share it, so a menu button does exactly what its command does.
+pub(crate) fn run(
+    video: &VideoScreen,
+    host: &mut dyn Host,
+    state: &mut State,
+    verb: &str,
+    argument: &str,
+) -> Result<(), String> {
     let done = match verb {
+        "ui" | "menu" => {
+            crate::menu::toggle(state, host);
+            Ok(())
+        }
         "create" => (|| -> Result<(), String> {
             let id = if argument.is_empty() {
                 format!("screen_{}", state.saved_screens.len() + 1)
@@ -41,6 +58,7 @@ pub(crate) fn handle_command(
             screen.recalculate(None);
             editor::send_chat_editor_prompt(host, &id, &screen, state.light_enabled, state.audio_mode, state.show_speakers);
             state.screen = Some(screen);
+            state.screen_id = Some(id.clone());
             state.editing = Some(EditState { id, active_handle: None });
             Ok(())
         })(),
@@ -55,6 +73,7 @@ pub(crate) fn handle_command(
                 screen.recalculate(None);
                 editor::send_chat_editor_prompt(host, &id, &screen, state.light_enabled, state.audio_mode, state.show_speakers);
                 state.screen = Some(screen);
+                state.screen_id = Some(id.clone());
                 state.editing = Some(EditState { id, active_handle: None });
                 Ok(())
             } else if let Some(screen) = state.screen.as_ref() {
@@ -91,7 +110,8 @@ pub(crate) fn handle_command(
                 audio_mode: Some(state.audio_mode),
             };
             state.saved_screens.insert(id.clone(), saved);
-            storage::save_saved_screens(&state)?;
+            state.screen_id = Some(id.clone());
+            storage::save_saved_screens(state)?;
             state.editing = None;
             host.feedback(Text::colored(
                 format!("§a[Horizon Video] Экран '§e{}§a' сохранен! ({:.2}x{:.2} бл). Запуск: §b/video play {} <файл>", id, w, h, id),
@@ -184,7 +204,10 @@ pub(crate) fn handle_command(
                 return Err("usage: /video remove <id>".into());
             }
             if state.saved_screens.remove(argument).is_some() {
-                storage::save_saved_screens(&state)?;
+                if state.screen_id.as_deref() == Some(argument) {
+                    state.screen_id = None;
+                }
+                storage::save_saved_screens(state)?;
                 host.feedback(Text::colored(format!("§a[Horizon Video] Экран '{}' удален.", argument), 0x55FF55));
                 Ok(())
             } else {
@@ -199,7 +222,7 @@ pub(crate) fn handle_command(
                     if let Some(mode) = saved.audio_mode {
                         state.audio_mode = mode;
                     }
-                    return video.open_on_screen(host, &mut state, &saved, path);
+                    return video.open_on_screen(host, state, &saved, path);
                 } else {
                     return Err(format!("экран '{id}' не найден. Сохраните его командой /video save {id}"));
                 }
@@ -211,7 +234,7 @@ pub(crate) fn handle_command(
                 }
             Err("usage: /video play <screen_id> <path> | /video play (unpause)".into())
         })(),
-        "open" => video.open(host, &mut state, argument),
+        "open" => video.open(host, state, argument),
         "size" => (|| -> Result<(), String> {
             let s = state.screen.as_mut().ok_or("no screen active: use /video create <id> or /video open <file>")?;
             let diag: f32 = argument
@@ -356,7 +379,7 @@ pub(crate) fn handle_command(
                 .parse()
                 .ok()
                 .filter(|&volume| host.video_volume(v, volume))
-                .map(|_| ())
+                .map(|volume: u8| state.volume = volume)
                 .ok_or("usage: /video volume <0-100>".into())
         })(),
         "close" => {
@@ -365,6 +388,7 @@ pub(crate) fn handle_command(
                     audio::stop_video(host, v);
                 }
             state.editing = None;
+            state.screen_id = None;
             Ok(())
         }
         "light" | "lighting" => (|| -> Result<(), String> {
@@ -484,10 +508,14 @@ pub(crate) fn handle_command(
             Ok(())
         })(),
         "info" => Ok(()),
-        _ => Err("usage: /video create <id> | edit <id> | save [id] | play <id> <file> | snap wall | curve <deg> | grid [step|off] | light [on|off|0-200] | audio [3d|stereo|5.1|7.1|direct|mute] | speakers [on|off] | list | remove <id> | cancel | open <file> | size <diag> | grow | shrink | aspect <ratio> | distance <dist> | reset | pause | seek | volume | close | info".into()),
+        _ => Err("usage: /video ui | create <id> | edit <id> | save [id] | play <id> <file> | snap wall | curve <deg> | grid [step|off] | light [on|off|0-200] | audio [3d|stereo|5.1|7.1|direct|mute] | speakers [on|off] | list | remove <id> | cancel | open <file> | size <diag> | grow | shrink | aspect <ratio> | distance <dist> | reset | pause | seek | volume | close | info".into()),
     };
+    done
+}
 
-    match (&done, &state.screen) {
+/// Logs what a command did, as the game log shows it.
+pub(crate) fn report(host: &mut dyn Host, state: &State, verb: &str, done: &Result<(), String>) {
+    match (done, &state.screen) {
         (Ok(()), Some(screen)) => match verb {
             "size" | "grow" | "shrink" | "aspect" => {
                 let native_size = screen
@@ -515,8 +543,9 @@ pub(crate) fn handle_command(
             "info" => host.log("info", &VideoScreen::info(host, screen)),
             _ => {}
         },
-        (Ok(()), None) => host.log("info", "video: closed"),
+        // Only closing says so: the other commands leave no screen to report on.
+        (Ok(()), None) if verb == "close" => host.log("info", "video: closed"),
+        (Ok(()), None) => {}
         (Err(why), _) => host.log("warn", &format!("video: {why}")),
     }
-    Flow::Cancel
 }

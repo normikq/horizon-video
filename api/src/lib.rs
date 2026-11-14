@@ -22,26 +22,28 @@
 //!   `/video volume <0-100>`, `/video close`, `/video info`.
 
 use horizon_client::mod_api::{
-    ClientLevelUnloadEvent, CommandEvent, CommandsEvent, Flow, FrameEvent, Hooks, Host,
-    NativeCamera, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
-    ScreenMouseDraggedPreV2Event, ScreenRenderPostEvent, VisualsEvent, WorldPrimitivesEvent,
+    ClientLevelUnloadEvent, CommandEvent, CommandsEvent, Flow, FrameEvent, GuiLayerPreEvent,
+    GuiRenderPostEvent, Hooks, Host, InteractionKeyEvent, KeyEvent, MouseButtonPreEvent,
+    MouseScrollingEvent, ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent,
+    ScreenMouseDraggedPreV2Event, ScreenRenderPostEvent, Text, VisualsEvent, WorldPrimitivesEvent,
     WorldSubmitEvent,
 };
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 mod audio;
 mod commands;
 mod editor;
+mod menu;
 mod render;
 mod storage;
 mod types;
 
-use audio::AudioJob;
+use audio::{AudioJob, voices};
 pub use types::{AspectRatio, DragHandle, SavedScreen, SpeakerId};
-use types::{AudioMode, DragTarget, EditState, Screen, SpeakerLayout};
+use types::{AudioMode, DragTarget, EditState, MOD_ID, Screen, SpeakerLayout, VIDEO_SIZE};
 
 pub(crate) struct State {
     pub(crate) screen: Option<Screen>,
@@ -68,12 +70,25 @@ pub(crate) struct State {
     pub(crate) hovered_target: Option<DragTarget>,
     /// Target actively being dragged by holding Right Mouse Button (ПКМ)
     pub(crate) active_drag: Option<DragTarget>,
+    /// The screen as the drag found it, to tell a real drag from a mere click.
+    pub(crate) drag_from: Option<DragSnapshot>,
+    /// From the crosshair's point to the screen's centre when a centre drag began,
+    /// so the screen does not jump to the crosshair.
+    pub(crate) drag_offset: [f64; 3],
     /// Previous frame's RMB state to detect initial press transition
     pub(crate) prev_right_down: bool,
     /// Where the saved screens are kept; none until a hook has asked the game.
     pub(crate) screens_path: Option<PathBuf>,
     /// When sound was last taken, for how much to take this frame.
     pub(crate) audio_at: Option<Instant>,
+    /// The saved screen the shown one was made from or saved as, if any.
+    pub(crate) screen_id: Option<String>,
+    /// The file last opened, for playing it again on another screen.
+    pub(crate) last_path: Option<String>,
+    /// The video's volume as last set, 0 to 100: the player does not report it.
+    pub(crate) volume: u8,
+    /// The 3D menu.
+    pub(crate) menu: menu::MenuState,
 }
 
 impl Default for State {
@@ -95,10 +110,49 @@ impl Default for State {
             show_speakers: false,
             hovered_target: None,
             active_drag: None,
+            drag_from: None,
+            drag_offset: [0.0; 3],
             prev_right_down: false,
             screens_path: None,
             audio_at: None,
+            screen_id: None,
+            last_path: None,
+            volume: 100,
+            menu: menu::MenuState::default(),
         }
+    }
+}
+
+/// What a drag can change: where the screen stands, its size, a speaker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DragSnapshot {
+    at: [f64; 3],
+    size: (f32, f32),
+    speaker: Option<[f64; 3]>,
+}
+
+impl DragSnapshot {
+    fn of(screen: &Screen, target: DragTarget, native_size: Option<(u32, u32)>) -> Self {
+        Self {
+            at: screen.at,
+            size: screen.dimensions(native_size),
+            speaker: match target {
+                DragTarget::Speaker(id, _) => screen.custom_speakers.get(&id).copied(),
+                _ => None,
+            },
+        }
+    }
+
+    /// Moved by more than a hundredth of a block, or resized as much.
+    fn differs(&self, other: &Self) -> bool {
+        let far = |a: [f64; 3], b: [f64; 3]| (0..3).any(|i| (a[i] - b[i]).abs() > 0.01);
+        far(self.at, other.at)
+            || (self.size.0 - other.size.0).abs() > 0.01
+            || (self.size.1 - other.size.1).abs() > 0.01
+            || match (self.speaker, other.speaker) {
+                (Some(a), Some(b)) => far(a, b),
+                (a, b) => a.is_some() != b.is_some(),
+            }
     }
 }
 
@@ -124,6 +178,7 @@ impl VideoScreen {
     /// the sound to take and play, which `frame` does after the lock.
     fn frame_locked(&self, host: &mut dyn Host, state: &mut State) -> Option<AudioJob> {
         storage::ensure_screens(&*host, state);
+        menu::frame(self, host, state);
         // A video the game closed (the world was left) is gone: forget its id.
         if let Some(screen) = state.screen.as_mut()
             && let Some(video) = screen.video
@@ -212,6 +267,14 @@ impl VideoScreen {
                     // Pressed RMB on this frame: grab hovered target
                     if let Some(target) = hovered_target {
                         active_drag = Some(target);
+                        state.drag_from = Some(DragSnapshot::of(screen, target, native_size));
+                        if let DragTarget::ScreenCenter { initial_dist } = target {
+                            let (_, h) = screen.dimensions(native_size);
+                            let center = [screen.at[0], screen.at[1] + f64::from(h) * 0.5, screen.at[2]];
+                            state.drag_offset = [0, 1, 2].map(|i| {
+                                center[i] - (camera.position[i] + ray_dir[i] * initial_dist)
+                            });
+                        }
                     }
                 }
 
@@ -247,11 +310,10 @@ impl VideoScreen {
                         }
                         DragTarget::ScreenCenter { initial_dist } => {
                             let (_w, h) = screen.dimensions(native_size);
-                            let new_center = [
-                                camera.position[0] + ray_dir[0] * initial_dist,
-                                camera.position[1] + ray_dir[1] * initial_dist,
-                                camera.position[2] + ray_dir[2] * initial_dist,
-                            ];
+                            let offset = state.drag_offset;
+                            let new_center = [0, 1, 2].map(|i| {
+                                camera.position[i] + ray_dir[i] * initial_dist + offset[i]
+                            });
                             let mut new_at = [
                                 new_center[0],
                                 new_center[1] - f64::from(h) * 0.5,
@@ -269,7 +331,13 @@ impl VideoScreen {
                 }
             } else {
                 // Released RMB
-                if let Some(finished) = active_drag.take() {
+                let drag_from = state.drag_from.take();
+                // A click that moved nothing is no drag: nothing to report.
+                if let Some(finished) = active_drag.take()
+                    && drag_from.is_none_or(|from| {
+                        from.differs(&DragSnapshot::of(screen, finished, native_size))
+                    })
+                {
                     match finished {
                         DragTarget::Handle(_) => {
                             let (w, h) = screen.dimensions(native_size);
@@ -333,6 +401,9 @@ impl VideoScreen {
             audio::stop_video(host, v);
         }
         state.screen = Some(Screen::new(Some(video), camera.position, camera.yaw));
+        state.screen_id = None;
+        state.last_path = Some(path.to_string());
+        host.video_volume(video, state.volume);
         Ok(())
     }
 
@@ -350,6 +421,9 @@ impl VideoScreen {
             audio::stop_video(host, v);
         }
         state.screen = Some(Screen::from_saved(saved, Some(video)));
+        state.screen_id = Some(saved.id.clone());
+        state.last_path = Some(path.to_string());
+        host.video_volume(video, state.volume);
         Ok(())
     }
 
@@ -422,10 +496,67 @@ impl Hooks for VideoScreen {
         state.hovered_target = None;
         state.active_drag = None;
         state.audio_at = None;
+        state.screen_id = None;
+        menu::close(&mut state);
     }
 
     fn world_submit(&self, host: &dyn Host, event: &mut WorldSubmitEvent<'_>) {
-        render::world_submit(&self.state(), host, event);
+        let state = self.state();
+        render::world_submit(&state, host, event);
+        menu::render_3d::world_submit(&state, host, event);
+    }
+
+    /// `V` while playing opens the 3D menu in front of the player, or closes it.
+    fn key(&self, host: &mut dyn Host, event: &mut KeyEvent<'_>) {
+        if event.pressed && event.key == menu::MENU_KEY && host.playing() {
+            menu::toggle(&mut self.state(), host);
+        }
+    }
+
+    /// The right button on the menu presses its widgets, not the item in hand.
+    fn mouse_button_pre(&self, host: &mut dyn Host, event: &mut MouseButtonPreEvent) -> Flow {
+        let mut state = self.state();
+        if menu::mouse_button(self, host, &mut state, event.button, event.pressed) {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// Belt and braces: no use of the item in hand while the crosshair is on the menu.
+    fn interaction_key(&self, _host: &mut dyn Host, event: &mut InteractionKeyEvent<'_>) -> Flow {
+        if event.button == 1 && self.state().menu.aiming() {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// The wheel over the menu scrolls it, not the hotbar.
+    fn mouse_scrolling(&self, host: &mut dyn Host, event: &mut MouseScrollingEvent) -> Flow {
+        let steps = event.accumulated[1] as f32;
+        let mut state = self.state();
+        if steps != 0.0 && menu::scroll(self, host, &mut state, steps) {
+            Flow::Cancel
+        } else if state.menu.aiming() {
+            // Part of a step over the menu: still not the hotbar's.
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// Over the menu the vanilla crosshair makes way for the menu's own.
+    fn gui_layer_pre(&self, _host: &mut dyn Host, event: &mut GuiLayerPreEvent<'_>) -> Flow {
+        if event.layer.ends_with("crosshair") && self.state().menu.aiming() {
+            Flow::Cancel
+        } else {
+            Flow::Continue
+        }
+    }
+
+    fn gui_render_post(&self, host: &dyn Host, event: &mut GuiRenderPostEvent<'_>) {
+        menu::render_3d::gui_render_post(&self.state(), host, event);
     }
 
     fn world_primitives(&self, host: &dyn Host, event: &mut WorldPrimitivesEvent<'_>) {

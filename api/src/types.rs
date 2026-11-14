@@ -147,35 +147,23 @@ pub enum DragTarget {
     Speaker(SpeakerId, f64),
 }
 
-impl DragTarget {
-    pub fn is_handle(&self, h: DragHandle) -> bool {
-        matches!(self, DragTarget::Handle(x) if *x == h)
-    }
-    pub fn is_speaker(&self, s: SpeakerId) -> bool {
-        matches!(self, DragTarget::Speaker(x, _) if *x == s)
-    }
-    pub fn is_center(&self) -> bool {
-        matches!(self, DragTarget::ScreenCenter { .. })
-    }
-}
-
 pub struct EditState {
     pub id: String,
     pub active_handle: Option<DragHandle>,
 }
 
 pub struct Screen {
-    video: Option<u32>,
-    camera_pos: [f64; 3],
-    yaw: f32,
-    diagonal: f32,
-    aspect: AspectRatio,
-    distance: f64,
+    pub(crate) video: Option<u32>,
+    pub(crate) camera_pos: [f64; 3],
+    pub(crate) yaw: f32,
+    pub(crate) diagonal: f32,
+    pub(crate) aspect: AspectRatio,
+    pub(crate) distance: f64,
     /// Cylindrical curvature in degrees (0.0 = flat, up to 120.0).
     pub curvature: f32,
-    applied_native_size: Option<(u32, u32)>,
-    at: [f64; 3],
-    corners: [[f32; 3]; 4],
+    pub(crate) applied_native_size: Option<(u32, u32)>,
+    pub(crate) at: [f64; 3],
+    pub(crate) corners: [[f32; 3]; 4],
     pub custom_speakers: HashMap<SpeakerId, [f64; 3]>,
 }
 

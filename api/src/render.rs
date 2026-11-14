@@ -1,6 +1,6 @@
 use crate::State;
 use crate::editor;
-use crate::types::{AudioMode, DragHandle, DragTarget, SpeakerId, SpeakerLayout};
+use crate::types::{AudioMode, CURVE_SLICES, DragHandle, DragTarget, SpeakerId, SpeakerLayout};
 use horizon_client::mod_api::{
     Host, NativeColoredLight, PrimitiveShape, VisualsEvent, WorldPrimitivesEvent, WorldSubmitEvent,
 };
@@ -37,6 +37,9 @@ pub(crate) fn world_primitives(
     event: &mut WorldPrimitivesEvent<'_>,
 ) {
     let Some(screen) = &state.screen else { return };
+    // The editor's frame and speakers show through walls, but not through the
+    // open 3D menu: with a depth test, the menu's panels in front hide them.
+    let through = !state.menu.open;
 
     let native_size = screen
         .video
@@ -76,17 +79,17 @@ pub(crate) fn world_primitives(
             event
                 .primitives
                 .box_outline(min, max, outline_col, outline_w)
-                .through_walls = true;
+                .through_walls = through;
             if active || hovered {
                 event
                     .primitives
                     .filled_box(min, max, (outline_col & 0x00FFFFFF) | 0x35000000)
-                    .through_walls = true;
+                    .through_walls = through;
             }
             event
                 .primitives
                 .line(screen.at, pos, (outline_col & 0x00FFFFFF) | 0x35000000, 1.0)
-                .through_walls = true;
+                .through_walls = through;
             let text_pos = [pos[0], pos[1] + sz + 0.15, pos[2]];
             let text = if active {
                 format!(
@@ -104,7 +107,7 @@ pub(crate) fn world_primitives(
             event
                 .primitives
                 .text(text_pos, &text, outline_col, 0.8)
-                .through_walls = true;
+                .through_walls = through;
         };
 
         match state.audio_mode {
@@ -249,19 +252,19 @@ pub(crate) fn world_primitives(
         event
             .primitives
             .line(tl, tr, wireframe_color, 3.0)
-            .through_walls = true;
+            .through_walls = through;
         event
             .primitives
             .line(tr, br, wireframe_color, 3.0)
-            .through_walls = true;
+            .through_walls = through;
         event
             .primitives
             .line(br, bl, wireframe_color, 3.0)
-            .through_walls = true;
+            .through_walls = through;
         event
             .primitives
             .line(bl, tl, wireframe_color, 3.0)
-            .through_walls = true;
+            .through_walls = through;
 
         // 2. Interior alignment grid (4x4 subdivisions)
         for i in 1..4 {
@@ -275,7 +278,7 @@ pub(crate) fn world_primitives(
                     (wireframe_color & 0x00FFFFFF) | 0x60000000,
                     1.5,
                 )
-                .through_walls = true;
+                .through_walls = through;
 
             let v = -hh + f64::from(h) * f;
             event
@@ -286,7 +289,7 @@ pub(crate) fn world_primitives(
                     (wireframe_color & 0x00FFFFFF) | 0x60000000,
                     1.5,
                 )
-                .through_walls = true;
+                .through_walls = through;
         }
 
         // 3. Corner handles
@@ -315,11 +318,11 @@ pub(crate) fn world_primitives(
             };
             let min = [p[0] - s, p[1] - s, p[2] - s];
             let max = [p[0] + s, p[1] + s, p[2] + s];
-            event.primitives.filled_box(min, max, color).through_walls = true;
+            event.primitives.filled_box(min, max, color).through_walls = through;
             event
                 .primitives
                 .box_outline(min, max, 0xFFFFFFFF, 2.0)
-                .through_walls = true;
+                .through_walls = through;
             if active {
                 event
                     .primitives
@@ -329,7 +332,7 @@ pub(crate) fn world_primitives(
                         0xFF55FF55,
                         0.85,
                     )
-                    .through_walls = true;
+                    .through_walls = through;
             } else if hovered {
                 event
                     .primitives
@@ -339,7 +342,7 @@ pub(crate) fn world_primitives(
                         0xFFFFFF00,
                         0.85,
                     )
-                    .through_walls = true;
+                    .through_walls = through;
             }
         }
 
@@ -369,11 +372,11 @@ pub(crate) fn world_primitives(
             };
             let min = [p[0] - s, p[1] - s, p[2] - s];
             let max = [p[0] + s, p[1] + s, p[2] + s];
-            event.primitives.filled_box(min, max, color).through_walls = true;
+            event.primitives.filled_box(min, max, color).through_walls = through;
             event
                 .primitives
                 .box_outline(min, max, 0xFFFFFFFF, 1.5)
-                .through_walls = true;
+                .through_walls = through;
             if active {
                 event
                     .primitives
@@ -383,7 +386,7 @@ pub(crate) fn world_primitives(
                         0xFF55FF55,
                         0.85,
                     )
-                    .through_walls = true;
+                    .through_walls = through;
             } else if hovered {
                 event
                     .primitives
@@ -393,7 +396,7 @@ pub(crate) fn world_primitives(
                         0xFFFFFF00,
                         0.85,
                     )
-                    .through_walls = true;
+                    .through_walls = through;
             }
         }
     } else {
@@ -421,18 +424,18 @@ pub(crate) fn world_primitives(
             event
                 .primitives
                 .line(top0, top1, wireframe_color, 3.0)
-                .through_walls = true;
+                .through_walls = through;
             event
                 .primitives
                 .line(bot0, bot1, wireframe_color, 3.0)
-                .through_walls = true;
+                .through_walls = through;
 
             // Interior vertical ribs (every 6 slices)
             if i > 0 && i % (n / 4) == 0 {
                 event
                     .primitives
                     .line(top0, bot0, (wireframe_color & 0x00FFFFFF) | 0x60000000, 1.5)
-                    .through_walls = true;
+                    .through_walls = through;
             }
         }
 
@@ -444,11 +447,11 @@ pub(crate) fn world_primitives(
         event
             .primitives
             .line(tl, bl, wireframe_color, 3.0)
-            .through_walls = true;
+            .through_walls = through;
         event
             .primitives
             .line(tr, br, wireframe_color, 3.0)
-            .through_walls = true;
+            .through_walls = through;
 
         // Curved corner handles
         let corner_s = (w.min(h) * 0.035).clamp(0.08, 0.35) as f64;
@@ -476,11 +479,11 @@ pub(crate) fn world_primitives(
             };
             let min = [p[0] - s, p[1] - s, p[2] - s];
             let max = [p[0] + s, p[1] + s, p[2] + s];
-            event.primitives.filled_box(min, max, color).through_walls = true;
+            event.primitives.filled_box(min, max, color).through_walls = through;
             event
                 .primitives
                 .box_outline(min, max, 0xFFFFFFFF, 2.0)
-                .through_walls = true;
+                .through_walls = through;
             if active {
                 event
                     .primitives
@@ -490,7 +493,7 @@ pub(crate) fn world_primitives(
                         0xFF55FF55,
                         0.85,
                     )
-                    .through_walls = true;
+                    .through_walls = through;
             } else if hovered {
                 event
                     .primitives
@@ -500,7 +503,7 @@ pub(crate) fn world_primitives(
                         0xFFFFFF00,
                         0.85,
                     )
-                    .through_walls = true;
+                    .through_walls = through;
             }
         }
 
@@ -530,11 +533,11 @@ pub(crate) fn world_primitives(
             };
             let min = [p[0] - s, p[1] - s, p[2] - s];
             let max = [p[0] + s, p[1] + s, p[2] + s];
-            event.primitives.filled_box(min, max, color).through_walls = true;
+            event.primitives.filled_box(min, max, color).through_walls = through;
             event
                 .primitives
                 .box_outline(min, max, 0xFFFFFFFF, 1.5)
-                .through_walls = true;
+                .through_walls = through;
             if active {
                 event
                     .primitives
@@ -544,7 +547,7 @@ pub(crate) fn world_primitives(
                         0xFF55FF55,
                         0.85,
                     )
-                    .through_walls = true;
+                    .through_walls = through;
             } else if hovered {
                 event
                     .primitives
@@ -554,7 +557,7 @@ pub(crate) fn world_primitives(
                         0xFFFFFF00,
                         0.85,
                     )
-                    .through_walls = true;
+                    .through_walls = through;
             }
         }
     }
@@ -578,11 +581,11 @@ pub(crate) fn world_primitives(
     };
     let min = [center[0] - cs, center[1] - cs, center[2] - cs];
     let max = [center[0] + cs, center[1] + cs, center[2] + cs];
-    event.primitives.filled_box(min, max, ccol).through_walls = true;
+    event.primitives.filled_box(min, max, ccol).through_walls = through;
     event
         .primitives
         .box_outline(min, max, 0xFFFFFFFF, 1.5)
-        .through_walls = true;
+        .through_walls = through;
     if center_active {
         event
             .primitives
@@ -592,7 +595,7 @@ pub(crate) fn world_primitives(
                 0xFF55FF55,
                 0.85,
             )
-            .through_walls = true;
+            .through_walls = through;
     } else if center_hovered {
         event
             .primitives
@@ -602,7 +605,7 @@ pub(crate) fn world_primitives(
                 0xFFFFFF00,
                 0.85,
             )
-            .through_walls = true;
+            .through_walls = through;
     }
 
     // Overhead floating label
@@ -627,7 +630,7 @@ pub(crate) fn world_primitives(
             scale_with_distance: false,
             background: true,
         })
-        .through_walls = true;
+        .through_walls = through;
 
     let hint_pos = point_at(0.0, hh + 0.70, 0.0);
     event
@@ -641,7 +644,7 @@ pub(crate) fn world_primitives(
             scale_with_distance: false,
             background: true,
         })
-        .through_walls = true;
+        .through_walls = through;
 }
 
 pub(crate) fn visuals(state: &mut State, host: &dyn Host, event: &mut VisualsEvent<'_>) {
